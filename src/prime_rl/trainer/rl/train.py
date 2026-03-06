@@ -31,6 +31,7 @@ from prime_rl.trainer.rl.loss import (
     shift_tensor_left,
     shift_tensor_right,
 )
+from prime_rl.trainer.rl.dapo_loss import compute_dapo_loss
 from prime_rl.trainer.model import (
     forward,
     setup_tokenizer,
@@ -401,8 +402,16 @@ def train(config: TrainerConfig):
                 # Per-token temperature scaling: temperatures is [batch, seq], logits is [batch, seq, vocab]
                 scaled_logits = logits / temperatures.unsqueeze(-1)
                 out["logprobs"] = selective_log_softmax(scaled_logits, labels)
+                if config.loss.entropy_tau > 0.0:
+                    # Compute entropy WITH gradients so it can be used as a loss term
+                    pd = torch.nn.functional.softmax(scaled_logits, dim=-1)
+                    out["entropy_for_loss"] = torch.logsumexp(scaled_logits, dim=-1) - torch.sum(pd * scaled_logits, dim=-1)
                 out["entropy"] = compute_entropy(scaled_logits)
-            # else: FusedOutputLinear was used - logprobs already computed with per-token temperatures
+            else:
+                # FusedOutputLinear was used - logprobs already computed with per-token temperatures
+                assert config.loss.entropy_tau == 0.0, (
+                    "entropy_tau > 0 requires VanillaOutputLinear (FusedOutputLinear does not support entropy backward)"
+                )
 
             if cp_enabled:
                 logprobs = dist_nn.all_gather(out["logprobs"], group=cp_group)
@@ -412,18 +421,33 @@ def train(config: TrainerConfig):
                 dist.all_gather(entropies, out["entropy"], group=cp_group)
                 out["entropy"] = torch.cat(entropies, dim=1)
 
+                if "entropy_for_loss" in out:
+                    ent_loss = dist_nn.all_gather(out["entropy_for_loss"], group=cp_group)
+                    out["entropy_for_loss"] = torch.cat(ent_loss, dim=1)
+
             vocab_size = getattr(model.config, "vocab_size", None) or model.config.text_config.vocab_size
+            max_entropy_pad = torch.log(torch.tensor(float(vocab_size))).item()
             # This is not really necessary as the first token should be masked out, but we do it anyway to be sure
             out["logprobs"] = shift_tensor_right(
                 out["logprobs"], pad_value=torch.log(torch.tensor(1.0 / vocab_size)).item()
             )
             out["entropy"] = shift_tensor_right(
-                out["entropy"], pad_value=torch.log(torch.tensor(float(vocab_size))).item()
+                out["entropy"], pad_value=max_entropy_pad
             )
+            if "entropy_for_loss" in out:
+                out["entropy_for_loss"] = shift_tensor_right(
+                    out["entropy_for_loss"], pad_value=max_entropy_pad
+                )
 
             # Compute loss
             response_lengths = get_response_lengths(position_ids)
-            loss, loss_tensors = compute_loss(
+            loss_fn = compute_dapo_loss if config.loss.loss_type == "dapo" else compute_loss
+            entropy_for_loss = (
+                out["entropy_for_loss"].squeeze().split(response_lengths)
+                if "entropy_for_loss" in out
+                else None
+            )
+            loss, loss_tensors = loss_fn(
                 trainer_logprobs=out["logprobs"].squeeze().split(response_lengths),
                 inference_logprobs=inference_logprobs.squeeze().split(response_lengths),
                 teacher_logprobs=teacher_logprobs.squeeze().split(response_lengths)
@@ -433,6 +457,7 @@ def train(config: TrainerConfig):
                 loss_mask=loss_mask.squeeze().split(response_lengths),
                 loss_fn=loss_fn,
                 loss_scale=loss_scale,
+                entropy=entropy_for_loss,
             )
 
             # Backward pass

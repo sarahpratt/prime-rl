@@ -21,6 +21,11 @@ from prime_rl.utils.pydantic_config import BaseConfig, BaseSettings
 class LossConfig(BaseConfig):
     """Base config for loss."""
 
+    loss_type: Annotated[
+        Literal["grpo", "dapo"],
+        Field(description="Type of loss function. 'grpo' for standard GRPO, 'dapo' for DAPO-style clipped surrogate."),
+    ] = "grpo"
+
     ratio_type: Annotated[Literal["token", "sequence"], Field(description="Type of importance ratio to use.")] = "token"
 
     token_mask_high: Annotated[
@@ -54,6 +59,17 @@ class LossConfig(BaseConfig):
     adv_tau: Annotated[float, Field(ge=0, description="The tau for advantages.")] = 1.0
     teacher_tau: Annotated[float, Field(ge=0, description="The tau for teacher logprobs.")] = 0.0
     kl_tau: Annotated[float, Field(ge=0, description="The tau for KL divergence.")] = 0.0
+    entropy_tau: Annotated[
+        float, Field(ge=0, description="Entropy bonus coefficient. Adds -entropy_tau * mean_entropy to the loss to encourage exploration.")
+    ] = 0.0
+
+    # DAPO-specific: asymmetric clipping bounds
+    eps_low: Annotated[
+        float, Field(ge=0, description="Lower clipping bound for DAPO (ratio clamped to >= 1 - eps_low).")
+    ] = 0.2
+    eps_high: Annotated[
+        float, Field(ge=0, description="Upper clipping bound for DAPO (ratio clamped to <= 1 + eps_high).")
+    ] = 0.28
 
     @model_validator(mode="after")
     def validate_mask_bounds(self):

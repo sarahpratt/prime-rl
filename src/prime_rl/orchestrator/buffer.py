@@ -191,10 +191,25 @@ class Buffer:
         else:
             self.logger.debug("No easy/ hard examples or rollouts found in checkpoint")
 
-    def sample_examples(self, n: int) -> list[dict]:
-        """Samples n examples from the buffer, respecting env ratios."""
+    def _get_eligible_examples(self, step: int | None = None) -> dict[str, dict[int, dict]]:
+        """Returns examples eligible for sampling at the given step."""
+        if step is None:
+            return self.example_buffer
+        return {
+            env: {eid: ex for eid, ex in examples.items() if ex.get("min_step", 0) <= step}
+            for env, examples in self.example_buffer.items()
+        }
 
-        non_empty_envs = [env for env, examples in self.example_buffer.items() if examples]
+    def sample_examples(self, n: int, step: int | None = None) -> list[dict]:
+        """Samples n examples from the buffer, respecting env ratios.
+
+        Args:
+            n: Number of examples to sample.
+            step: Current training step. If provided, only examples with min_step <= step are eligible.
+        """
+
+        eligible = self._get_eligible_examples(step)
+        non_empty_envs = [env for env, examples in eligible.items() if examples]
 
         if not non_empty_envs:
             raise ValueError("No environments left with examples.")
@@ -202,7 +217,7 @@ class Buffer:
         non_empty_env_probs = [self.env_probs[env] for env in non_empty_envs]
         sampled_examples = []
         for sampled_env in random.choices(non_empty_envs, weights=non_empty_env_probs, k=n):
-            sampled_example = random.choice(list(self.example_buffer[sampled_env].values()))
+            sampled_example = random.choice(list(eligible[sampled_env].values()))
             sampled_examples.append(sampled_example)
 
         return sampled_examples

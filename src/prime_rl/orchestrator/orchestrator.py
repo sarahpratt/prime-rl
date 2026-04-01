@@ -513,7 +513,7 @@ async def orchestrate(config: OrchestratorConfig):
         # Schedule running validation at the specified interval
         if val_buffer and config.val and progress.step % config.val.interval == 0:
             logger.info(f"Running validation for step {progress.step}")
-            val_examples = val_buffer.sample_examples(config.val.num_examples)
+            val_examples = val_buffer.sample_examples(config.val.num_examples, step=progress.step)
             val_task = asyncio.create_task(
                 generate(
                     env=train_env_group,

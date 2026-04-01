@@ -233,7 +233,7 @@ class Scheduler:
                 await self.schedule_rollout(group_id=group_id)
                 return True
 
-        example = self.buffer.sample_examples(n=1)[0]
+        example = self.buffer.sample_examples(n=1, step=self.step)[0]
         group_id = self.next_group_id
         self.next_group_id += 1
         self.groups[group_id] = GroupState(example=example, rollouts_to_schedule=self.rollouts_per_example)
